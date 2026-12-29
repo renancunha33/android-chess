@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Xadrez</title>
+<style>
+:root{color-scheme:light;--bg:#e9eef0;--fg:#17282e;--card:#fff;--line:#b8c6cb;--l:#dfe6dc;--d:#587d71;--hi:#f2c94c}
+:root[data-t=dark]{color-scheme:dark;--bg:#111d22;--fg:#e3ecee;--card:#1b2b31;--line:#39515a;--l:#a9b8b2;--d:#40625a;--hi:#d9a62e}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+main{max-width:880px;margin:auto;display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
+#board{flex:1 1 320px;max-width:600px;aspect-ratio:1;display:grid;grid-template:repeat(8,1fr)/repeat(8,1fr);border:6px solid var(--fg);border-radius:4px;container-type:inline-size}
+.sq{border:0;padding:0;background:var(--l);font:9.5cqw/1 "Segoe UI Symbol","DejaVu Sans",serif;cursor:pointer;position:relative;min-width:0;min-height:0}
+.sq.d{background:var(--d)}
+.sq.last{box-shadow:inset 0 0 0 100px #f2c94c66}
+.sq.sel{background:var(--hi)}
+.sq.chk{background:#d35d4f}
+.sq.mv::after{content:"";position:absolute;inset:38%;border-radius:50%;background:#0006}
+.sq.mv.cap::after{inset:4%;background:none;border:3px solid #0007}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 1px #000,0 1px 2px #000}
+.b{color:#111;text-shadow:0 0 1px #fff8}
+aside{flex:1 1 220px;display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font:700 2rem Georgia,serif}
+select,.btn{width:100%;padding:10px;font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px}
+.btn{cursor:pointer}
+.sq{user-select:none;-webkit-user-select:none}
+#board{touch-action:none}
+.pc{display:block;position:relative;pointer-events:none}
+.pc.ghost{position:fixed;z-index:10;transform:translate(-50%,-50%) scale(1.15);line-height:1;font-family:"Segoe UI Symbol","DejaVu Sans",serif;cursor:grabbing}
+:focus-visible{outline:3px solid var(--hi);outline-offset:-3px}
+#status{font-weight:600;min-height:3em}
+#hist{max-height:200px;overflow:auto;font-size:.9rem;line-height:1.7}
+</style>
+</head>
+<body>
+<main>
+<div id="board" aria-label="Tabuleiro"></div>
+<aside>
+<h1>Xadrez</h1>
+<div id="status" role="status"></div>
+<label>Rating aproximado da máquina: <b id="rv">1200</b><input id="level" type="range" min="400" max="1800" step="50" value="1200" style="width:100%"></label>
+<label>Suas peças<select id="side"><option value="1">Brancas</option><option value="-1">Pretas</option></select></label>
+<button class="btn" id="new">Novo jogo</button>
+<button class="btn" id="undo">Desfazer lance</button>
+<button class="btn" id="draw">Propor empate</button>
+<div id="reply" role="status"></div>
+<button class="btn" id="pgn">Exportar PGN</button>
+<button class="btn" id="theme"></button>
+<label><input type="checkbox" id="live" checked> Avaliação ao vivo</label>
+<div id="eval" role="status"></div>
+<div id="hist"></div>
+</aside>
+</main>
+<script>
+// Peças: 1 peão,2 cavalo,3 bispo,4 torre,5 dama,6 rei; positivo = brancas
+const VAL=[0,100,320,330,500,900,0];
+const DIR={2:[[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]],3:[[1,1],[1,-1],[-1,1],[-1,-1]],4:[[1,0],[-1,0],[0,1],[0,-1]]};
+DIR[5]=DIR[6]=DIR[3].concat(DIR[4]);
+function start(){const b=Array(64).fill(0),r=[4,2,3,5,6,3,2,4];for(let i=0;i<8;i++){b[i]=-r[i];b[8+i]=-1;b[48+i]=1;b[56+i]=r[i]}return{b,t:1,c:15,ep:-1,h:0}}
+const on=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+function attacked(b,s,by){
+ const r=s>>3,c=s&7;
+ for(const dc of[-1,1])if(on(r+by,c+dc)&&b[(r+by)*8+c+dc]===by)return true;
+ for(const[p,dirs,slide]of[[2,DIR[2]],[6,DIR[6]],[3,DIR[3],1],[4,DIR[4],1]])
+  for(const[dr,dc]of dirs){let y=r+dr,x=c+dc;while(on(y,x)){const q=b[y*8+x];if(q){if(q===by*p||(slide&&q===by*5))return true;break}if(!slide)break;y+=dr;x+=dc}}
+ return false}
+const inCheck=(s,side)=>attacked(s.b,s.b.indexOf(6*side),-side);
+function pseudo(s){
+ const{b,t}=s,out=[];
+ const add=(f,to,x)=>out.push({f,to,...x});
+ for(let f=0;f<64;f++){
+  const p=b[f]*t;if(p<=0)continue;const r=f>>3,c=f&7;
+  if(p===1){
+   const y=r-t,pr=(y===0||y===7);
+   const pawn=(to,x)=>{if(pr)for(const q of[5,4,3,2])add(f,to,{pr:q});else add(f,to,x)};
+   if(!b[y*8+c]){pawn(y*8+c);if(r===(t>0?6:1)&&!b[(r-2*t)*8+c])add(f,(r-2*t)*8+c,{dbl:1})}
+   for(const x of[c-1,c+1])if(x>=0&&x<8){const to=y*8+x;if(b[to]*t<0)pawn(to);else if(to===s.ep)add(f,to,{ep:1})}
+   continue}
+  const slide=p>=3&&p<=5;
+  for(const[dr,dc]of DIR[p]){let y=r+dr,x=c+dc;while(on(y,x)){const q=b[y*8+x]*t;if(q>0)break;add(f,y*8+x);if(q<0||!slide)break;y+=dr;x+=dc}}
+  if(p===6){const h=t>0?56:0,bits=t>0?[1,2]:[4,8];
+   if(f===h+4&&!attacked(b,f,-t)){
+    if(s.c&bits[0]&&b[h+7]===4*t&&!b[h+5]&&!b[h+6]&&!attacked(b,h+5,-t))add(f,h+6,{cs:[h+7,h+5]});
+    if(s.c&bits[1]&&b[h]===4*t&&!b[h+1]&&!b[h+2]&&!b[h+3]&&!attacked(b,h+3,-t))add(f,h+2,{cs:[h,h+3]})}}
+ }
+ return out}
+const LOST={60:3,63:1,56:2,4:12,7:4,0:8};
+function make(s,m){
+ const b=s.b.slice(),p=b[m.f],cap=b[m.to]||m.ep;
+ b[m.to]=m.pr?m.pr*s.t:p;b[m.f]=0;
+ if(m.ep)b[m.to+8*s.t]=0;
+ if(m.cs){b[m.cs[1]]=b[m.cs[0]];b[m.cs[0]]=0}
+ return{b,t:-s.t,c:s.c&~(LOST[m.f]|0)&~(LOST[m.to]|0),ep:m.dbl?(m.f+m.to)/2:-1,h:(cap||p*s.t===1)?0:s.h+1}}
+const legal=s=>pseudo(s).filter(m=>!inCheck(make(s,m),s.t));
+function evaluate(s){
+ let v=0,heavy=0;for(const p of s.b)if(Math.abs(p)>1&&Math.abs(p)<6)heavy+=VAL[Math.abs(p)];
+ for(let i=0;i<64;i++){const p=s.b[i];if(!p)continue;const a=Math.abs(p),w=p>0,r=i>>3,c=i&7,adv=w?7-r:r,mid=7-Math.abs(3.5-r)-Math.abs(3.5-c);
+  let x=VAL[a];
+  if(a===1)x+=adv*adv*2+(c>1&&c<6?adv*5:0);
+  else if(a===2||a===3)x+=mid*8-(adv===0?15:0);
+  else if(a===4)x+=adv===6?20:0;
+  else if(a===5)x+=mid*2;
+  else x+=heavy>2600?-mid*8-adv*15:mid*10;
+  v+=w?x:-x}
+ return v*s.t}
+const score=(s,m)=>(s.b[m.to]?10*VAL[Math.abs(s.b[m.to])]-VAL[Math.abs(s.b[m.f])]/10+1000:0)+(m.pr?VAL[m.pr]:0);
+const order=(s,l)=>l.sort((x,y)=>score(s,y)-score(s,x));
+let deadline=0,nodes=0;
+function search(s,d,a,beta,ply){
+ if((++nodes&511)===0&&Date.now()>deadline)throw 0;
+ const chk=d>0&&inCheck(s,s.t);
+ if(d<=0){const e=evaluate(s);if(e>=beta||d<-5)return e;if(e>a)a=e;
+  for(const m of order(s,pseudo(s).filter(m=>s.b[m.to]||m.pr))){const n=make(s,m);if(inCheck(n,s.t))continue;const v=-search(n,d-1,-beta,-a,ply+1);if(v>=beta)return v;if(v>a)a=v}
+  return a}
+ if(s.h>=100)return 0;
+ let any=false;
+ for(const m of order(s,pseudo(s))){const n=make(s,m);if(inCheck(n,s.t))continue;any=true;
+  const v=-search(n,d-1,-beta,-a,ply+1);if(v>=beta)return v;if(v>a)a=v}
+ return any?a:chk?-100000+ply:0}
+// Converte o rating em profundidade, imprecisão, chance de erro grosseiro e tempo
+const config=r=>({depth:r<700?1:r<1000?2:r<1400?3:r<1600?4:8,noise:Math.round(300*((1800-r)/1400)**2),blunder:Math.max(0,(900-r)/1500),time:500+(r-400)*2.2});
+function choose(s,level,seen){
+ const L=config(level);let list=order(s,legal(s)),best=list[0];
+ if(Math.random()<L.blunder)return list[Math.random()*list.length|0];
+ deadline=Date.now()+L.time;
+ try{for(let d=1;d<=L.depth;d++){
+  const res=[];let a=-1e9;
+  for(const m of list){const n=make(s,m);
+   let v=-search(n,d-1,-1e9,L.noise?1e9:-a,1);
+   if(seen&&seen[key(n)]>=2)v=0;
+   a=Math.max(a,v);res.push({m,v})}
+  res.sort((x,y)=>y.v-x.v);list=res.map(x=>x.m);
+  for(const x of res)x.n=x.v+Math.random()*L.noise;
+  best=res.reduce((p,q)=>q.n>p.n?q:p).m}}
+ catch(e){if(e!==0)throw e}
+ return best}
+const key=s=>s.b.join()+s.t+s.c+s.ep;
+
+// Notação algébrica padrão (PGN usa as iniciais em inglês)
+function san(s,m){
+ const sq=i=>"abcdefgh"[i&7]+(8-(i>>3)),L=" PNBRQK",p=Math.abs(s.b[m.f]),cap=s.b[m.to]||m.ep;
+ let t;
+ if(m.cs)t=(m.to&7)===6?"O-O":"O-O-O";
+ else{
+  if(p===1)t=cap?sq(m.f)[0]:"";
+  else{t=L[p];const o=legal(s).filter(x=>x.to===m.to&&x.f!==m.f&&s.b[x.f]===s.b[m.f]);
+   if(o.length)t+=o.every(x=>(x.f&7)!==(m.f&7))?sq(m.f)[0]:o.every(x=>(x.f>>3)!==(m.f>>3))?sq(m.f)[1]:sq(m.f)}
+  t+=(cap?"x":"")+sq(m.to)+(m.pr?"="+L[m.pr]:"")}
+ const n=make(s,m);
+ return t+(inCheck(n,n.t)?legal(n).length?"+":"#":"")}
+
+// ---- Avaliação dos lances ----
+function analyze(s){
+ let list=order(s,legal(s)).map(m=>({...m,v:0})),done=list;
+ const limit=Date.now()+1800;
+ try{for(let d=1;d<=4;d++){
+  deadline=d<3?Infinity:limit;
+  const res=list.map(m=>({...m,v:-search(make(s,m),d-1,-1e9,1e9,1)}));
+  list=done=res.sort((a,b)=>b.v-a.v)}}
+ catch(e){if(e!==0)throw e}
+ return done}
+const wp=v=>1/(1+Math.exp(-0.00368*v));
+// Ganho material que quem joga obtém trocando na casa sq
+function see(s,sq){
+ const l=legal(s).filter(m=>m.to===sq).sort((a,b)=>VAL[Math.abs(s.b[a.f])]-VAL[Math.abs(s.b[b.f])]);
+ return l.length?Math.max(0,(Math.abs(s.b[sq])===6?1e4:VAL[Math.abs(s.b[sq])])-see(make(s,l[0]),sq)):0}
+const BOOK=["e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1","e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6","e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3","e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4","e2e4 e7e5 g1f3 g8f6 f3e5 d7d6","e2e4 e7e5 b1c3 g8f6","e2e4 e7e5 f2f4","e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6","e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4","e2e4 c7c5 g1f3 e7e6 d2d4","e2e4 c7c5 b1c3","e2e4 e7e6 d2d4 d7d5 b1c3","e2e4 c7c6 d2d4 d7d5 b1c3","e2e4 d7d5 e4d5 d8d5 b1c3","d2d4 d7d5 c2c4 e7e6 b1c3 g8f6","d2d4 d7d5 c2c4 c7c6 g1f3 g8f6","d2d4 d7d5 c2c4 d5c4","d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6","d2d4 g8f6 c2c4 e7e6 b1c3 f8b4","d2d4 d7d5 g1f3 g8f6 c1f4","c2c4 e7e5 b1c3","g1f3 d7d5 g2g3"];
+const uci=m=>"abcdefgh"[m.f&7]+(8-(m.f>>3))+"abcdefgh"[m.to&7]+(8-(m.to>>3));
+const same=(a,b)=>a.f===b.f&&a.to===b.to&&a.pr===b.pr;
+// past: lances jogados; states[i] é a posição antes do lance i
+function classify(past,states,i,rating){
+ const s=past[i].s,m=past[i].m,n=states[i+1],A=s.an;
+ if(!A||!n.an)return null;
+ const best=A[0].v,v=A.find(x=>same(x,m)).v,isBest=same(A[0],m);
+ const loss=Math.max(0,wp(best)-wp(v)),r=(name,sym)=>({name,sym,loss});
+ const line=past.slice(0,i+1).map(x=>uci(x.m)).join(" ");
+ if(loss<.1&&BOOK.some(b=>(b+" ").startsWith(line+" ")))return r("Livro","L");
+ const cap=VAL[Math.abs(s.b[m.to])];
+ if(loss<=(rating<1000?.04:.02)&&wp(v)>=.45&&wp(best)<.95&&see(n,m.to)-cap>=200)return r("Brilhante","!!");
+ const recap=i&&past[i-1].m.to===m.to&&cap;
+ if(isBest&&!recap&&A.length>1&&wp(best)-wp(A[1].v)>=.15)return r("Grande lance","!");
+ const prev=i&&past[i-1].s.an;
+ const erred=prev&&wp(prev[0].v)-wp(prev.find(x=>same(x,past[i-1].m)).v)>=.1;
+ if((best>9e4&&v<9e4&&wp(v)>.35)||(erred&&loss>=.1&&wp(v)>=.4))return r("Chance perdida","✕");
+ const R=n.an;
+ if(loss>.02&&loss<.1&&R.length>1&&R[0].to!==m.to&&wp(R[0].v)-wp(R[1].v)>=(rating<1200?.1:.15))return r("Traiçoeiro","⚡");
+ if(isBest||loss<=.001)return r("Melhor","★");
+ if(loss<=.02)return r("Excelente","✓");
+ if(loss<=.05)return r("Bom","•");
+ if(loss<=.1)return r("Imprecisão","?!");
+ if(loss<.2)return r("Erro","?");
+ return r("Capivarada","??")}
+
+// Interface
+if(typeof document!=="undefined"){
+const $=id=>document.getElementById(id),GL=["","♟","♞","♝","♜","♛","♚"],LET=["","","C","B","T","D","R"];
+let agreed=false,offered=-9,S,past,sel,me=1,over,gen=0,thinking;
+const name=i=>"abcdefgh"[i&7]+(8-(i>>3));
+function status(){
+ const l=legal(S),seen={};for(const s of past.map(x=>x.s).concat(S))seen[key(s)]=(seen[key(s)]||0)+1;
+ over=true;
+ if(agreed)return"Empate por acordo.";
+ if(!l.length)return inCheck(S,S.t)?(S.t===me?"Xeque-mate. O computador venceu.":"Xeque-mate. Você venceu!"):"Empate por afogamento.";
+ if(S.h>=100)return"Empate pela regra dos 50 lances.";
+ if(seen[key(S)]>=3)return"Empate por repetição.";
+ const rest=S.b.filter(p=>p&&Math.abs(p)!==6);
+ if(!rest.length||(rest.length===1&&[2,3].includes(Math.abs(rest[0]))))return"Empate por material insuficiente.";
+ over=false;
+ return(S.t===me?"Sua vez.":"Computador pensando…")+(inCheck(S,S.t)?" Xeque!":"")}
+function draw(){
+ const msg=status(),board=$("board"),focus=document.activeElement.dataset.i,last=past.length?past[past.length-1].m:null;
+ const targets=sel==null?[]:legal(S).filter(m=>m.f===sel);
+ board.textContent="";
+ for(let k=0;k<64;k++){
+  const i=me>0?k:63-k,p=S.b[i],e=document.createElement("button");
+  e.className="sq"+(((i>>3)+i)%2?" d":"")+(p?p>0?" w":" b":"");
+  if(last&&(i===last.f||i===last.to))e.classList.add("last");
+  if(i===sel)e.classList.add("sel");
+  if(p===6*S.t&&inCheck(S,S.t))e.classList.add("chk");
+  if(targets.some(m=>m.to===i)){e.classList.add("mv");if(p)e.classList.add("cap")}
+  if(p){const g=document.createElement("span");g.className="pc";g.textContent=GL[Math.abs(p)]+"\uFE0E";e.append(g)}
+  e.dataset.i=i;e.setAttribute("aria-label",name(i)+(p?" "+["","peão","cavalo","bispo","torre","dama","rei"][Math.abs(p)]+(p>0?" branco":" preto"):""));
+  e.onclick=ev=>{if(!ev.detail)click(i)};board.append(e)}
+ if(focus!=null)board.querySelector('[data-i="'+focus+'"]')?.focus();
+ $("status").textContent=msg;
+ evaluateLive()}
+// Análise em um Web Worker criado a partir do próprio código (funciona offline)
+const jobs=new Map();let jobId=0,worker=null;
+function receive(id,an){const s=jobs.get(id);jobs.delete(id);if(s){s.an=an;panel()}}
+try{
+ const code=document.currentScript.textContent.split("// Interface")[0]+"onmessage=e=>postMessage({id:e.data.id,an:analyze(e.data.s)})";
+ worker=new Worker(URL.createObjectURL(new Blob([code],{type:"text/javascript"})));
+ worker.onmessage=e=>receive(e.data.id,e.data.an);
+ worker.onerror=()=>{worker=null;for(const[id,s]of jobs)setTimeout(()=>receive(id,analyze(s)),300)}}
+catch(e){worker=null}
+function evaluateLive(){
+ if($("live").checked)for(const s of past.map(x=>x.s).concat(S)){
+  if(s.an||s.req)continue;s.req=true;const id=++jobId;jobs.set(id,s);
+  const data={b:s.b,t:s.t,c:s.c,ep:s.ep,h:s.h};
+  if(worker)worker.postMessage({id,s:data});else setTimeout(()=>receive(id,analyze(data)),300)}
+ panel()}
+function panel(){
+ const on=$("live").checked,states=past.map(x=>x.s).concat(S),rating=+$("level").value;
+ const tags=past.map((x,i)=>on?classify(past,states,i,rating):null);
+ $("hist").textContent=past.map((x,n)=>(n%2?"":(n/2+1)+". ")+x.txt+(tags[n]?" "+tags[n].sym:"")).join("  ");
+ const box=$("eval");box.textContent="";
+ if(on)for(let i=Math.max(0,past.length-2);i<past.length;i++){
+  const t=tags[i],d=document.createElement("div");
+  d.textContent=(past[i].s.t===me?"Seu lance ":"Computador ")+past[i].txt+": "+(t?t.name+" "+t.sym+" (perda "+t.loss.toFixed(2)+")":"analisando…");
+  box.append(d)}}
+$("live").onchange=evaluateLive;
+function slide(from,to){
+ const q=i=>$("board").querySelector('[data-i="'+i+'"]'),a=q(from).getBoundingClientRect(),b=q(to).getBoundingClientRect(),g=q(to).firstChild;
+ if(!g||!g.animate)return;
+ g.style.zIndex=5;
+ g.animate([{transform:`translate(${a.left-b.left}px,${a.top-b.top}px)`},{transform:"none"}],{duration:220,easing:"ease-in-out"})}
+// A máquina aceita se está pior, ou se a partida já andou e não tem vantagem
+$("pgn").onclick=()=>{
+ status();
+ let res="*";
+ if(over)res=!agreed&&inCheck(S,S.t)&&!legal(S).length?(S.t>0?"0-1":"1-0"):"1/2-1/2";
+ const d=new Date(),two=n=>String(n).padStart(2,"0"),date=d.getFullYear()+"."+two(d.getMonth()+1)+"."+two(d.getDate()),pc="Computador ("+$("level").value+" aprox.)";
+ const tags={Event:"Partida casual",Site:"?",Date:date,Round:"-",White:me>0?"Jogador":pc,Black:me>0?pc:"Jogador",Result:res};
+ const moves=past.map((x,n)=>(n%2?"":n/2+1+". ")+san(x.s,x.m)).concat(res).join(" ");
+ const text=Object.entries(tags).map(([k,v])=>`[${k} "${v}"]`).join("\n")+"\n\n"+moves.replace(/(.{1,79})( |$)/g,"$1\n");
+ if(window.Android)return Android.sharePgn(text);
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type:"application/x-chess-pgn"}));
+ a.download="partida-"+date.replaceAll(".","-")+".pgn";document.body.append(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
+$("draw").onclick=()=>{
+ const say=t=>$("reply").textContent=t;
+ if(over)return say("A partida já terminou.");
+ if(S.t!==me)return say("Proponha o empate na sua vez.");
+ if(past.length-offered<6)return say("Jogue mais alguns lances antes de propor de novo.");
+ offered=past.length;endDrag();
+ const L=config(+$("level").value);let v;
+ deadline=Date.now()+5000;
+ try{v=-search(S,Math.min(L.depth,3),-1e9,1e9,0)}catch(e){if(e!==0)throw e;v=-evaluate(S)}
+ v+=(Math.random()-.5)*L.noise;
+ if(v<=-150||(past.length>=30&&v<=30)){agreed=true;sel=null;draw();say("O computador aceitou o empate.")}
+ else say(v>150?"Recusado: o computador está em boa vantagem.":v>30?"Recusado: o computador se considera um pouco melhor.":"Recusado: ainda é cedo para empatar.")};
+function play(m,anim=true){
+ $("reply").textContent="";
+ const p=Math.abs(S.b[m.f]),cap=S.b[m.to]||m.ep;
+ let txt=m.cs?((m.to&7)===6?"O-O":"O-O-O"):LET[p]+name(m.f)+(cap?"x":"-")+name(m.to)+(m.pr?"="+LET[m.pr]:"");
+ past.push({s:S,m,txt});S=make(S,m);sel=null;draw();
+ if(anim)slide(m.f,m.to);
+ if(m.cs)slide(m.cs[0],m.cs[1]);
+ if(!over&&S.t!==me)ai()}
+function ai(){
+ const g=++gen;
+ setTimeout(()=>{if(g!==gen)return;const seen={};for(const x of past)seen[key(x.s)]=(seen[key(x.s)]||0)+1;play(choose(S,+$("level").value,seen))},250)}
+function click(i,anim=true){
+ if(over||S.t!==me)return;
+ const ms=sel==null?[]:legal(S).filter(m=>m.f===sel&&m.to===i);
+ if(ms.length){if(ms.length>1)return promote(ms);return play(ms[0],anim)}
+ sel=S.b[i]*me>0&&sel!==i?i:null;draw()}
+function promote(ms){
+ const box=$("status");box.textContent="Promover para: ";
+ for(const m of ms){const b=document.createElement("button");b.className="btn";b.textContent=["","","Cavalo","Bispo","Torre","Dama"][m.pr];b.onclick=()=>play(m);box.append(b)}}
+let drag=null;
+function endDrag(){drag?.ghost?.remove();drag=null}
+$("board").addEventListener("pointerdown",e=>{
+ const sq=e.target.closest(".sq");
+ if(!sq||drag||!e.isPrimary||e.button||over||S.t!==me)return;
+ e.preventDefault();
+ const i=+sq.dataset.i;
+ if(S.b[i]*me<=0)return click(i);
+ drag={i,x:e.clientX,y:e.clientY,was:sel===i};sel=i;draw()});
+addEventListener("pointermove",e=>{
+ if(!drag||!e.isPrimary)return;
+ if(!drag.ghost){
+  if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return;
+  const sq=$("board").querySelector('[data-i="'+drag.i+'"]'),g=sq.firstChild.cloneNode(true);
+  g.className="pc ghost "+(me>0?"w":"b");g.style.fontSize=getComputedStyle(sq).fontSize;
+  sq.firstChild.style.opacity=.25;document.body.append(g);drag.ghost=g}
+ drag.ghost.style.left=e.clientX+"px";drag.ghost.style.top=e.clientY+"px"});
+addEventListener("pointerup",e=>{
+ if(!drag||!e.isPrimary)return;
+ const{i,was,ghost}=drag;endDrag();
+ if(!ghost){if(was){sel=null;draw()}return}
+ const sq=document.elementFromPoint(e.clientX,e.clientY)?.closest(".sq"),to=sq?+sq.dataset.i:-1;
+ if(to>=0&&legal(S).some(m=>m.f===i&&m.to===to))click(to,false);else draw()});
+addEventListener("pointercancel",()=>{if(drag){endDrag();draw()}});
+function reset(){endDrag();gen++;agreed=false;offered=-9;$("reply").textContent="";me=+$("side").value;S=start();past=[];sel=null;draw();if(me<0)ai()}
+$("level").oninput=()=>$("rv").textContent=$("level").value;
+$("rv").textContent=$("level").value;
+$("new").onclick=$("side").onchange=reset;
+$("undo").onclick=()=>{
+ let n=past.length-1;while(n>=0&&past[n].s.t!==me)n--;
+ if(n<0)return;endDrag();gen++;agreed=false;offered=-9;$("reply").textContent="";S=past[n].s;past.length=n;sel=null;draw()};
+function theme(t){document.documentElement.dataset.t=t;$("theme").textContent=t==="dark"?"Usar tema claro":"Usar tema escuro";try{localStorage.setItem("tema",t)}catch(e){}}
+$("theme").onclick=()=>theme(document.documentElement.dataset.t==="dark"?"light":"dark");
+let saved;try{saved=localStorage.getItem("tema")}catch(e){}
+theme(saved||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"));
+reset();
+}
+</script>
+</body>
+</html>
