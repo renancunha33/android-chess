@@ -31,9 +31,42 @@ select,.btn{width:100%;padding:10px;font:inherit;color:var(--fg);background:var(
 :focus-visible{outline:3px solid var(--hi);outline-offset:-3px}
 #status{font-weight:600;min-height:3em}
 #hist{max-height:200px;overflow:auto;font-size:.9rem;line-height:1.7}
+body{padding:0;min-height:100vh}
+header{display:flex;align-items:center;gap:8px;height:56px;padding:0 8px;background:var(--card);box-shadow:0 2px 6px #0004}
+header h1{font:500 1.25rem Roboto,system-ui,sans-serif}
+#menu{width:48px;height:48px;border:0;border-radius:50%;background:none;color:inherit;font-size:1.5rem;cursor:pointer}
+main{padding:12px}
+#drawer{position:fixed;z-index:30;top:0;bottom:0;left:0;width:min(300px,85vw);overflow:auto;padding:16px 12px;display:flex;flex-direction:column;gap:6px;background:var(--card);border-radius:0 16px 16px 0;box-shadow:0 8px 24px #0006;transform:translateX(-110%);transition:transform .25s cubic-bezier(.4,0,.2,1)}
+#drawer>*{flex:none}
+#drawer .btn{border:0;border-radius:24px;text-align:left;padding:12px 16px}
+#drawer .btn:active{background:var(--line)}
+#drawer label{padding:4px 16px}
+#drawer hr{width:100%;border:0;border-top:1px solid var(--line)}
+#scrim{position:fixed;z-index:20;inset:0;background:#0007;opacity:0;pointer-events:none;transition:opacity .25s}
+.open #drawer{transform:none}
+.open #scrim{opacity:1;pointer-events:auto}
+dialog{border:0;border-radius:24px;padding:20px;background:var(--card);color:var(--fg);width:min(300px,85vw)}
+dialog::backdrop{background:#0007}
+dialog .btn{margin-top:8px}
 </style>
 </head>
 <body>
+<header><button id="menu" aria-label="Abrir menu" aria-expanded="false">☰</button><h1>Xadrez</h1></header>
+<div id="scrim"></div>
+<nav id="drawer" aria-label="Menu" inert>
+<button class="btn" id="new">Novo jogo</button>
+<button class="btn" id="undo">Desfazer lance</button>
+<button class="btn" id="draw">Propor empate</button>
+<button class="btn" id="resign">Desistir da partida</button>
+<button class="btn" id="pgn">Exportar PGN</button>
+<hr>
+<label>Rating aproximado da máquina: <b id="rv">1200</b><input id="level" type="range" min="400" max="1800" step="50" value="1200" style="width:100%"></label>
+<label>Suas peças<select id="side"><option value="1">Brancas</option><option value="-1">Pretas</option></select></label>
+<label><input type="checkbox" id="live" checked> Avaliação ao vivo</label>
+<hr>
+<button class="btn" id="theme"></button>
+</nav>
+<dialog id="ask"><p>Desistir desta partida?</p><button class="btn" id="no">Continuar jogando</button><button class="btn" id="yes">Desistir</button></dialog>
 <main>
 <div id="board" aria-label="Tabuleiro"></div>
 <aside>
@@ -186,11 +219,13 @@ function classify(past,states,i,rating){
 // Interface
 if(typeof document!=="undefined"){
 const $=id=>document.getElementById(id),GL=["","♟","♞","♝","♜","♛","♚"],LET=["","","C","B","T","D","R"];
+let resigned=false,agreed=false,offered=-9,S,past,sel,me=1,over,gen=0,thinking;
 const name=i=>"abcdefgh"[i&7]+(8-(i>>3));
 function status(){
  const l=legal(S),seen={};for(const s of past.map(x=>x.s).concat(S))seen[key(s)]=(seen[key(s)]||0)+1;
  over=true;
  if(agreed)return"Empate por acordo.";
+ if(resigned)return"Você desistiu. O computador venceu.";
  if(!l.length)return inCheck(S,S.t)?(S.t===me?"Xeque-mate. O computador venceu.":"Xeque-mate. Você venceu!"):"Empate por afogamento.";
  if(S.h>=100)return"Empate pela regra dos 50 lances.";
  if(seen[key(S)]>=3)return"Empate por repetição.";
@@ -240,6 +275,20 @@ function panel(){
   d.textContent=(past[i].s.t===me?"Seu lance ":"Computador ")+past[i].txt+": "+(t?t.name+" "+t.sym+" (perda "+t.loss.toFixed(2)+")":"analisando…");
   box.append(d)}}
 $("live").onchange=evaluateLive;
+// Barra lateral: abre pelo botão ou deslizando para a direita; fecha deslizando para a esquerda
+function menu(open){document.body.classList.toggle("open",open);$("drawer").inert=!open;$("menu").setAttribute("aria-expanded",open)}
+$("menu").onclick=()=>menu(true);
+$("scrim").onclick=()=>menu(false);
+addEventListener("keydown",e=>{if(e.key==="Escape")menu(false)});
+for(const id of["new","undo","draw","resign","pgn"])$(id).addEventListener("click",()=>menu(false));
+let touch=null;
+addEventListener("touchstart",e=>{const t=e.touches[0];touch=e.target.closest("#board,input,select,dialog")?null:{x:t.clientX,y:t.clientY}},{passive:true});
+addEventListener("touchend",e=>{
+ if(!touch)return;const t=e.changedTouches[0],dx=t.clientX-touch.x,dy=t.clientY-touch.y;touch=null;
+ if(Math.abs(dx)>70&&Math.abs(dx)>2*Math.abs(dy))menu(dx>0)},{passive:true});
+$("resign").onclick=()=>{status();if(over)$("reply").textContent="A partida já terminou.";else $("ask").showModal()};
+$("no").onclick=()=>$("ask").close();
+$("yes").onclick=()=>{$("ask").close();status();if(over)return;endDrag();gen++;resigned=true;sel=null;$("reply").textContent="";draw()};
 function slide(from,to){
  const q=i=>$("board").querySelector('[data-i="'+i+'"]'),a=q(from).getBoundingClientRect(),b=q(to).getBoundingClientRect(),g=q(to).firstChild;
  if(!g||!g.animate)return;
@@ -249,6 +298,8 @@ function slide(from,to){
 $("pgn").onclick=()=>{
  status();
  let res="*";
+ if(resigned)res=me>0?"0-1":"1-0";
+ else if(over)res=!agreed&&inCheck(S,S.t)&&!legal(S).length?(S.t>0?"0-1":"1-0"):"1/2-1/2";
  const d=new Date(),two=n=>String(n).padStart(2,"0"),date=d.getFullYear()+"."+two(d.getMonth()+1)+"."+two(d.getDate()),pc="Computador ("+$("level").value+" aprox.)";
  const tags={Event:"Partida casual",Site:"?",Date:date,Round:"-",White:me>0?"Jogador":pc,Black:me>0?pc:"Jogador",Result:res};
  const moves=past.map((x,n)=>(n%2?"":n/2+1+". ")+san(x.s,x.m)).concat(res).join(" ");
@@ -312,11 +363,13 @@ addEventListener("pointerup",e=>{
  const sq=document.elementFromPoint(e.clientX,e.clientY)?.closest(".sq"),to=sq?+sq.dataset.i:-1;
  if(to>=0&&legal(S).some(m=>m.f===i&&m.to===to))click(to,false);else draw()});
 addEventListener("pointercancel",()=>{if(drag){endDrag();draw()}});
+function reset(){endDrag();gen++;resigned=agreed=false;offered=-9;$("reply").textContent="";me=+$("side").value;S=start();past=[];sel=null;draw();if(me<0)ai()}
 $("level").oninput=()=>$("rv").textContent=$("level").value;
 $("rv").textContent=$("level").value;
 $("new").onclick=$("side").onchange=reset;
 $("undo").onclick=()=>{
  let n=past.length-1;while(n>=0&&past[n].s.t!==me)n--;
+ if(n<0)return;endDrag();gen++;resigned=agreed=false;offered=-9;$("reply").textContent="";S=past[n].s;past.length=n;sel=null;draw()};
 function theme(t){document.documentElement.dataset.t=t;$("theme").textContent=t==="dark"?"Usar tema claro":"Usar tema escuro";try{localStorage.setItem("tema",t)}catch(e){}}
 $("theme").onclick=()=>theme(document.documentElement.dataset.t==="dark"?"light":"dark");
 let saved;try{saved=localStorage.getItem("tema")}catch(e){}
