@@ -37,17 +37,8 @@ select,.btn{width:100%;padding:10px;font:inherit;color:var(--fg);background:var(
 <main>
 <div id="board" aria-label="Tabuleiro"></div>
 <aside>
-<h1>Xadrez</h1>
 <div id="status" role="status"></div>
-<label>Rating aproximado da máquina: <b id="rv">1200</b><input id="level" type="range" min="400" max="1800" step="50" value="1200" style="width:100%"></label>
-<label>Suas peças<select id="side"><option value="1">Brancas</option><option value="-1">Pretas</option></select></label>
-<button class="btn" id="new">Novo jogo</button>
-<button class="btn" id="undo">Desfazer lance</button>
-<button class="btn" id="draw">Propor empate</button>
 <div id="reply" role="status"></div>
-<button class="btn" id="pgn">Exportar PGN</button>
-<button class="btn" id="theme"></button>
-<label><input type="checkbox" id="live" checked> Avaliação ao vivo</label>
 <div id="eval" role="status"></div>
 <div id="hist"></div>
 </aside>
@@ -195,7 +186,6 @@ function classify(past,states,i,rating){
 // Interface
 if(typeof document!=="undefined"){
 const $=id=>document.getElementById(id),GL=["","♟","♞","♝","♜","♛","♚"],LET=["","","C","B","T","D","R"];
-let agreed=false,offered=-9,S,past,sel,me=1,over,gen=0,thinking;
 const name=i=>"abcdefgh"[i&7]+(8-(i>>3));
 function status(){
  const l=legal(S),seen={};for(const s of past.map(x=>x.s).concat(S))seen[key(s)]=(seen[key(s)]||0)+1;
@@ -259,7 +249,6 @@ function slide(from,to){
 $("pgn").onclick=()=>{
  status();
  let res="*";
- if(over)res=!agreed&&inCheck(S,S.t)&&!legal(S).length?(S.t>0?"0-1":"1-0"):"1/2-1/2";
  const d=new Date(),two=n=>String(n).padStart(2,"0"),date=d.getFullYear()+"."+two(d.getMonth()+1)+"."+two(d.getDate()),pc="Computador ("+$("level").value+" aprox.)";
  const tags={Event:"Partida casual",Site:"?",Date:date,Round:"-",White:me>0?"Jogador":pc,Black:me>0?pc:"Jogador",Result:res};
  const moves=past.map((x,n)=>(n%2?"":n/2+1+". ")+san(x.s,x.m)).concat(res).join(" ");
@@ -323,13 +312,11 @@ addEventListener("pointerup",e=>{
  const sq=document.elementFromPoint(e.clientX,e.clientY)?.closest(".sq"),to=sq?+sq.dataset.i:-1;
  if(to>=0&&legal(S).some(m=>m.f===i&&m.to===to))click(to,false);else draw()});
 addEventListener("pointercancel",()=>{if(drag){endDrag();draw()}});
-function reset(){endDrag();gen++;agreed=false;offered=-9;$("reply").textContent="";me=+$("side").value;S=start();past=[];sel=null;draw();if(me<0)ai()}
 $("level").oninput=()=>$("rv").textContent=$("level").value;
 $("rv").textContent=$("level").value;
 $("new").onclick=$("side").onchange=reset;
 $("undo").onclick=()=>{
  let n=past.length-1;while(n>=0&&past[n].s.t!==me)n--;
- if(n<0)return;endDrag();gen++;agreed=false;offered=-9;$("reply").textContent="";S=past[n].s;past.length=n;sel=null;draw()};
 function theme(t){document.documentElement.dataset.t=t;$("theme").textContent=t==="dark"?"Usar tema claro":"Usar tema escuro";try{localStorage.setItem("tema",t)}catch(e){}}
 $("theme").onclick=()=>theme(document.documentElement.dataset.t==="dark"?"light":"dark");
 let saved;try{saved=localStorage.getItem("tema")}catch(e){}
